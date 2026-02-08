@@ -1,0 +1,176 @@
+# REINFORCE Training - Default Configuration
+#
+# This configuration defines the full REINFORCE alignment training pipeline.
+# Modify values here or override via CLI: python scripts/train.py model.global_batch_size=128
+#
+# For multi-node training, use the provided Slurm scripts in scripts/slurm/
+
+trainer:
+  num_nodes: 1
+  devices: 8
+  accelerator: gpu
+  precision: bf16
+
+  reinforce:
+    max_epochs: 1
+    max_steps: -1           # -1 = go through entire train set
+    val_check_interval: 10
+    save_interval: 10       # Save checkpoint every N steps
+    gradient_clip_val: 1.0
+
+    # REINFORCE algorithm parameters
+    initial_policy_kl_penalty: 0.01   # KL penalty against reference policy
+    use_absolute_kl: true             # Use |KL| instead of KL
+    num_rollouts_per_prompt: 4        # Multiple rollouts for RLOO baseline
+
+    # Pad rollout sequences to fixed length (null = dynamic)
+    rollout_batch_seq_length: null
+
+    # TensorRT-LLM acceleration for generation
+    trt_llm:
+      enable: false          # Set to true if TRT-LLM is available
+      reshard: false
+      model_type: llama
+      unload_engine_train: false
+
+    # Flask-based load balancing across DP ranks
+    batch_iterator:
+      use_flask: false
+      port: 5557
+
+    # Inherited from model config (do not change)
+    model_gbs: ${model.global_batch_size}
+    model_mbs: ${model.micro_batch_size}
+
+  logger: false
+  enable_checkpointing: false
+  use_distributed_sampler: false
+  max_time: null
+  max_epochs: ${.reinforce.max_epochs}
+  max_steps: ${.reinforce.max_steps}
+
+# Reward model server connection
+remote_rm:
+  pad_to_length: ${model.encoder_seq_length}
+  reward_model:
+    name: reward_model
+    ip: localhost
+    port: 5555
+
+# Experiment manager
+exp_manager:
+  explicit_log_dir: /results
+  exp_dir: null
+  name: megatron_gpt_reinforce_actor
+  create_wandb_logger: false
+  wandb_logger_kwargs:
+    project: nemo_aligner_reinforce
+    name: reinforce_training
+  resume_from_checkpoint: null
+  resume_if_exists: true
+  resume_ignore_no_checkpoint: true
+  create_checkpoint_callback: true
+  checkpoint_callback_params:
+    monitor: val_rewards
+    save_top_k: 1
+    mode: max
+    always_save_nemo: false
+    save_nemo_on_train_end: true
+    filename: "megatron_gpt-{step}-{consumed_samples}-{reinforce_optimization_step}-{epoch}-{val_rewards:.3f}"
+    model_parallel_size: ${multiply:${model.tensor_model_parallel_size}, ${model.pipeline_model_parallel_size}}
+
+# Pretrained checkpoint
+pretrained_checkpoint:
+  restore_from_path: null     # Path to SFT model .nemo checkpoint
+
+# Model configuration
+model:
+  reinforce:
+    rollout_micro_batch_size: 8       # Generation micro batch size
+    num_rollout_samples: 512          # Total rollout samples per step
+    forward_micro_batch_size: 8       # Log-prob computation batch size
+    val_rollout_micro_batch_size: 8
+    num_val_samples: 512
+    offload_adam_states: true          # Offload optimizer to CPU during generation
+
+    # Generation sampling parameters
+    sampling_params:
+      use_greedy: false
+      temperature: 1.0
+      top_k: 0
+      top_p: 1.0
+      repetition_penalty: 1.0
+      add_BOS: false
+      all_probs: false
+      compute_logprob: false
+      end_strings: ["<|endoftext|>", "<extra_id_1>"]
+
+    # Generation length constraints
+    length_params:
+      max_length: 2048     # Max tokens to generate per response
+      min_length: 1
+
+    trt_llm: ${trainer.reinforce.trt_llm}
+
+  # PEFT / LoRA configuration
+  peft:
+    peft_scheme: "none"     # "lora" or "none"
+    restore_from_path: null
+    restore_from_ckpt:
+      checkpoint_dir: null
+      checkpoint_name: null
+    lora_tuning:
+      target_modules: ["attention_qkv"]
+      adapter_dim: 32
+      adapter_dropout: 0.0
+      column_init_method: "xavier"
+      row_init_method: "zero"
+      layer_selection: null
+      weight_tying: false
+      position_embedding_strategy: null
+
+  mcore_gpt: true
+  micro_batch_size: 1
+  global_batch_size: 64
+  megatron_amp_O2: true
+  tensor_model_parallel_size: 1
+  pipeline_model_parallel_size: 1
+
+  encoder_seq_length: 4096
+  max_position_embeddings: ${model.encoder_seq_length}
+  sequence_parallel: false
+  seed: 1234
+
+  # Optimizer
+  optim:
+    name: distributed_fused_adam
+    bucket_cap_mb: 200
+    overlap_grad_sync: false
+    contiguous_grad_buffer: true
+    lr: 9e-7
+    weight_decay: 0.1
+    betas: [0.9, 0.98]
+    sched:
+      name: CosineAnnealing
+      warmup_steps: 10
+      constant_steps: 1000
+      min_lr: 9e-8
+
+  precision: ${trainer.precision}
+
+  # Data configuration
+  data:
+    data_impl: jsonl
+    splits_string: null
+    seq_length: ${model.encoder_seq_length}
+    skip_warmup: true
+    num_workers: 0
+    reset_position_ids: false
+    reset_attention_mask: false
+    eod_mask_loss: false
+    index_mapping_dir: null
+    data_prefix: null       # Path to prompt JSONL file(s)
+
+  overwrite_base_config:
+    data:
+      data_prefix: true

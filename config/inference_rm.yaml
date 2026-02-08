@@ -1,0 +1,42 @@
+# Reward Model Inference Server Configuration
+#
+# Configuration for the PyTriton-based reward model server.
+# The server loads a trained reward model and exposes an HTTP endpoint
+# that the REINFORCE actor process queries during rollout.
+#
+# Usage:
+#   python scripts/serve_reward_model.py rm_model_file=/path/to/reward_model.nemo
+
+trainer:
+  num_nodes: 1
+  devices: 8
+  accelerator: gpu
+  logger: false
+  precision: bf16
+
+inference:
+  port: 5555
+  model_name: "reward_model"
+  max_queue_delay_microseconds: 2000
+  inference_micro_batch_size: ${model.forward_micro_batch_size}
+  strip_sequence_length_to_multiple: null
+
+rm_model_file: null     # Path to trained reward model .nemo checkpoint
+
+model:
+  forward_micro_batch_size: 4
+  sequence_parallel: false
+  activations_checkpoint_granularity: null
+  activations_checkpoint_method: null
+  precision: ${trainer.precision}
+
+  reward_standardization:
+    enable: false
+    mean: null
+    std: null
+
+  regression:
+    merge_attributes: false
+    attribute_weights: null
+
+  global_batch_size: 0
